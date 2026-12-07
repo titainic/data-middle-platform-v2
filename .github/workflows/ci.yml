@@ -1,0 +1,120 @@
+name: QData CI (Self-Hosted)
+
+on:
+  push:
+    branches:
+      - main
+      - 'paperclip/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      run_all:
+        description: 'Force run both backend and frontend checks'
+        required: false
+        default: 'true'
+        type: boolean
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect-changes:
+    runs-on: [self-hosted, linux, x64, binend-t]
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect changed modules
+        id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.run_all }}" = "true" ]; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BASE_SHA="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            CHANGED=$(git diff-tree --no-commit-id --name-only -r HEAD)
+          else
+            CHANGED=$(git diff --name-only "$BASE_SHA" HEAD)
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          if echo "$CHANGED" | grep -qE '^qdata-work/' && echo "$CHANGED" | grep -vE '^qdata-work/qdata-ui/' | grep -qE '^qdata-work/'; then
+            echo "backend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "backend=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if echo "$CHANGED" | grep -qE '^qdata-work/qdata-ui/'; then
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "frontend=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  backend-build-test:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.backend == 'true'
+    runs-on: [self-hosted, linux, x64, binend-t]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Java & Maven toolchain
+        run: |
+          java -version
+          mvn -version
+
+      - name: Maven compile & unit tests
+        working-directory: qdata-work
+        run: mvn -B -T 1C test-compile test -DfailIfNoTests=false
+
+  frontend-build-lint:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.frontend == 'true'
+    runs-on: [self-hosted, linux, x64, binend-t]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Node toolchain
+        run: |
+          node -v
+          npm -v
+
+      - name: Install dependencies
+        working-directory: qdata-work/qdata-ui
+        run: npm ci --prefer-offline --no-audit
+
+      - name: Production build check
+        working-directory: qdata-work/qdata-ui
+        run: npm run build:prod
+
+  ci-summary:
+    needs: [detect-changes, backend-build-test, frontend-build-lint]
+    if: always()
+    runs-on: [self-hosted, linux, x64, binend-t]
+    steps:
+      - name: Verify overall CI status
+        run: |
+          echo "detect-changes: ${{ needs.detect-changes.result }}"
+          echo "backend-build-test: ${{ needs.backend-build-test.result }}"
+          echo "frontend-build-lint: ${{ needs.frontend-build-lint.result }}"
+          if [ "${{ needs.detect-changes.result }}" = "failure" ] || \
+             [ "${{ needs.backend-build-test.result }}" = "failure" ] || \
+             [ "${{ needs.frontend-build-lint.result }}" = "failure" ]; then
+            echo "CI FAILED"
+            exit 1
+          fi
+          echo "CI PASSED"
