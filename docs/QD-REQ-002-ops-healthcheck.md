@@ -2,7 +2,7 @@
 
 - **全局标识**：`QD-REQ-002`（`QDATA-4`）
 - **文档基线**：`main@6a5ee41`
-- **事实来源**：`docs/DEPLOYMENT.md`、`deploy/install.py` 与各服务 `application*.example.yml` 模板。
+- **事实来源**：`docs/DEPLOYMENT.md`、`deploy/install.py`、相关服务端源码与各服务 `application*.example.yml` 模板。
 
 ## 1. 默认服务端口与访问边界
 
@@ -23,7 +23,7 @@
 
 ## 3. 只读健康巡检命令
 
-> 以下命令全部为**只读**巡检，示例按 `--instance qdata` 与默认端口编写；多实例或自定义端口请按现场参数替换，未安装 AI 时去掉 `qdata-ai`。
+> 以下 9 条命令均经源码核对为**只读且无写入副作用**，示例按 `--instance qdata` 与默认端口编写；多实例或自定义端口请按现场参数替换，未安装 AI 时去掉 `qdata-ai`。
 
 ```bash
 # 1) 查看 systemd 服务与网关状态
@@ -37,15 +37,17 @@ sudo journalctl -u qdata-quality -n 100 --no-pager
 sudo journalctl -u qdata-ai -n 100 --no-pager
 
 # 3) 只读 HTTP 健康与存活检查
-# 质量执行器（QualityHealthController 实现，健康返回 HTTP 200 {"status":"UP"}）
-curl -f http://127.0.0.1:8083/actuator/health
-# 主平台 / 网关就绪检查（与 deploy/install.py 一致；自定义前端 API 前缀时改为 /prod-api/captchaImage）
-curl -f http://127.0.0.1:8080/captchaImage
-# 可选 AI 代理路由探测（已启用未登录预期返回 401；未启用时网关返回 503）
-curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/prod-ai/chat/conversation/myList
+# 质量执行器（QualityHealthController 只读执行 SELECT 1；同时校验 HTTP 2xx 与 JSON "status":"UP"）
+curl -fsS http://127.0.0.1:8083/actuator/health | grep -E '"status"[[:space:]]*:[[:space:]]*"UP"'
+# 主平台与访问代理存活（SpaForwardController -> admin/index.html，无 Redis/DB 写入；校验 HTTP 2xx 且含 id="app"，不替代安装器 check_frontend 资源校验）
+curl -fsS -H 'Accept: text/html' http://127.0.0.1:8080/login | grep -F 'id="app"'
+# 可选 AI 代理路由探测（未登录无写入；--with-ai 启用时须同时核对 HTTP 401 与 JSON "code":401，未启用时网关返回 HTTP 503）
+curl -sS -H 'Accept: application/json' -w '\nHTTP %{http_code}\n' http://127.0.0.1:8080/prod-ai/chat/conversation/myList
 ```
 
-- **关于主平台 `/actuator/health` 说明**：`docs/DEPLOYMENT.md` §7 记录了 `http://127.0.0.1:8080/actuator/health`，但 `qdata-server` 源码默认未引入 Actuator；默认安装下未登录请求会经认证入口返回 HTTP 200 与 `code: 401` 认证失败 JSON，`curl -f` 将以退出码 `0` 假通过，实际健康巡检应以上方质量执行器 `8083/actuator/health` 与网关 `/captchaImage` 为准。
+- **不作为只读巡检的端点与假通过风险**：
+  - `http://127.0.0.1:8080/actuator/health`（见 `docs/DEPLOYMENT.md` §7）：`qdata-server` 默认未引入 Actuator，未登录请求经 `AuthenticationEntryPointImpl` 返回 HTTP 200 与 `code: 401` 认证失败 JSON，单纯 `curl -f` 会以退出码 `0` 假通过。
+  - `/captchaImage`（`deploy/install.py` `check_web` 用于安装阶段就绪校验）：安装器会解析 JSON 并要求 `code == 200`，单纯 `curl -f` 仅校验 HTTP 状态，二者校验强度不等价；且验证码启用时 `CaptchaController` 会生成验证码并写入 Redis，具有写入副作用，故不纳入本文档只读巡检命令。任何返回业务 JSON 的检查均须同时校验对应业务成功码。
 
 ## 4. 源码默认配置与现场配置区分及巡检红线
 
