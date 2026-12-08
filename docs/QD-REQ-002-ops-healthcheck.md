@@ -9,12 +9,12 @@
 | 服务组件 | 安装器默认端口 | 源码模板默认端口 | 监听与访问边界 |
 | --- | --- | --- | --- |
 | 访问代理（Nginx 网关） | `--web-port 8080` | —（由安装器生成 `nginx.conf`） | 浏览器 / API 入口及 `/prod-ai/` 同源代理；HTTPS 由现场网关负责 |
-| Java 主平台（`qdata-server`） | `--backend-port 18080` | `8080`（未设回环） | 默认仅监听 Linux 回环（安装器写入 `server.address=127.0.0.1`），由代理转发 |
-| 质量执行器（`qdata-service-quality`） | `--quality-port 8083` | `8083` | 防火墙仅放行可信 DS Worker 与运维来源 |
-| 可选 AI（`qdata-ai-server`） | `--ai-port 8087` | `8087` | `--with-ai` 启用；默认仅限 Linux 回环访问（现场需核对运行配置与防火墙） |
+| Java 主平台（`qdata-server`） | `--backend-port 18080` | `8080`（未设回环） | 安装器写入 `server.address=127.0.0.1`，默认仅监听 Linux 回环，由代理转发 |
+| 质量执行器（`qdata-service-quality`） | `--quality-port 8083` | `8083`（未设回环） | 安装器与模板未设回环，防火墙仅放行可信 DS Worker 与运维来源 |
+| 可选 AI（`qdata-ai-server`） | `--ai-port 8087` | `8087`（未设回环） | `--with-ai` 启用；安装器与模板均未写入回环地址（默认监听全部接口），部署教程 §7 要求限制回环，须在现场运行配置与防火墙落实 |
 
 - 本实例 Docker 基础依赖默认回环绑定：`MySQL 13306`、`Redis 16379`、`RabbitMQ AMQP 25672`、`Neo4j Bolt 17687`；使用 `--existing-dependencies` 时以部署方实际配置为准。
-- 多实例部署时，全部端口与服务名前缀均以实际安装参数（`--instance`、`--web-port`、`--backend-port`、`--quality-port`、`--ai-port`）为准；安装脚本默认 `--instance qdata-new`，文档示例常用 `qdata`。
+- 多实例部署时，全部端口与服务名前缀均以实际安装参数（`--instance`、`--web-port`、`--backend-port`、`--quality-port`、`--ai-port` 及基础依赖 `--mysql-port`、`--redis-port`、`--rabbitmq-port`、`--neo4j-port`）为准；安装脚本默认 `--instance qdata-new`，文档示例常用 `qdata`。
 
 ## 2. systemd 服务名与网关查看方式
 
@@ -39,13 +39,13 @@ sudo journalctl -u qdata-ai -n 100 --no-pager
 # 3) 只读 HTTP 健康与存活检查
 # 质量执行器（QualityHealthController 实现，健康返回 HTTP 200 {"status":"UP"}）
 curl -f http://127.0.0.1:8083/actuator/health
-# 部署教程记录的网关健康检查（主平台源码默认未引入 Actuator 时，可用下方 /captchaImage 核对）
-curl -f http://127.0.0.1:8080/actuator/health
-# 安装器主平台/网关就绪检查（自定义前端 API 前缀时改为 /prod-api/captchaImage）
+# 主平台 / 网关就绪检查（与 deploy/install.py 一致；自定义前端 API 前缀时改为 /prod-api/captchaImage）
 curl -f http://127.0.0.1:8080/captchaImage
 # 可选 AI 代理路由探测（已启用未登录预期返回 401；未启用时网关返回 503）
 curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/prod-ai/chat/conversation/myList
 ```
+
+- **关于主平台 `/actuator/health` 说明**：`docs/DEPLOYMENT.md` §7 记录了 `http://127.0.0.1:8080/actuator/health`，但 `qdata-server` 源码默认未引入 Actuator；默认安装下未登录请求会经认证入口返回 HTTP 200 与 `code: 401` 认证失败 JSON，`curl -f` 将以退出码 `0` 假通过，实际健康巡检应以上方质量执行器 `8083/actuator/health` 与网关 `/captchaImage` 为准。
 
 ## 4. 源码默认配置与现场配置区分及巡检红线
 
